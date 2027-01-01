@@ -208,7 +208,19 @@ export async function fetchNaverRanking(): Promise<NaverEntry[]> {
 
 export async function fetchClien(now: number): Promise<FeedItem[]> {
   const pages = await Promise.allSettled(
-    [0, 1, 2].map((p) => fetchText("https://www.clien.net/service/board/park?od=T31&po=" + p, 9000)),
+    [0, 1, 2].map(async (p) => {
+      let last: unknown = null;
+      for (let i = 0; i < 3; i++) {
+        try {
+          const html = await fetchText("https://www.clien.net/service/board/park?od=T31&po=" + p, 9000);
+          if (html.includes('data-role="list-row"')) return html;
+          last = new Error("목록 없음");
+        } catch (e) {
+          last = e;
+        }
+      }
+      throw last;
+    }),
   );
   const items: FeedItem[] = [];
   const seen = new Set<string>();
@@ -253,16 +265,28 @@ export async function fetchClien(now: number): Promise<FeedItem[]> {
 
 export async function fetchPpomppu(): Promise<{ items: FeedItem[]; note: string }> {
   // 게시판 HTML은 해외/클라우드 IP에서 403이 나서, 조회·추천·댓글 수가 들어 있는 공식 RSS를 사용
+  const UA2 = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
   let xml = "";
-  const tries: string[] = [];
-  tries_global.length = 0;
-  for (const mode of [0, 3, 4]) {
+  let lastErr = "";
+  for (let attempt = 0; attempt < 3 && !xml.includes("<item>"); attempt++) {
     try {
-      xml = await fetchText("https://www.ppomppu.co.kr/rss.php?id=freeboard", 9000, undefined, mode);
-      tries.push("m" + mode + "=" + xml.length);
-      if (xml.includes("<item>")) break;
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 9000);
+      const res = await fetch("https://www.ppomppu.co.kr/rss.php?id=freeboard", {
+        signal: ctrl.signal,
+        cache: "no-store",
+        redirect: "follow",
+        headers: { "User-Agent": UA2, Accept: "*/*" },
+      });
+      clearTimeout(t);
+      if (!res.ok) {
+        lastErr = "HTTP " + res.status;
+        continue;
+      }
+      xml = Buffer.from(await res.arrayBuffer()).toString("utf-8");
+      if (!xml.includes("<item>")) lastErr = "empty " + xml.length;
     } catch (e) {
-      tries.push("m" + mode + "=ERR " + (e as Error).message);
+      lastErr = String((e as Error)?.message ?? e);
     }
   }
   const items: FeedItem[] = [];
@@ -281,7 +305,6 @@ export async function fetchPpomppu(): Promise<{ items: FeedItem[]; note: string 
       title,
       url: "https://www.ppomppu.co.kr/zboard/view.php?id=freeboard&no=" + no,
       thumb: null,
-      // RSS hits = [추천|조회|댓글|비추천]
       likes: hits ? parseInt(hits[1], 10) : null,
       views: hits ? parseInt(hits[2], 10) : null,
       comments: hits ? parseInt(hits[3], 10) : null,
@@ -289,7 +312,7 @@ export async function fetchPpomppu(): Promise<{ items: FeedItem[]; note: string 
       score: 0,
     });
   }
-  if (!items.length) throw new Error("뽐뿌 목록을 불러오지 못함 (" + tries.join(",") + ", len=" + xml.length + ", item=" + xml.split("<item").length + ", head=" + xml.slice(0, 160).replace(/\s+/g, " ") + ")");
+  if (!items.length) throw new Error("뽐뿌 목록을 불러오지 못함" + (lastErr ? " (" + lastErr + ")" : ""));
   return { items, note: "공식 RSS · 최신 글의 조회/추천/댓글" };
 }
 
@@ -585,5 +608,5 @@ async function buildFeed(): Promise<Feed> {
     x.thumb = await ogImage(x.url);
   });
 
-  return { updatedAt: new Date().toISOString(), mixed, sources, status, fetchErrors: [...fetchErrors] };
+  return { updatedAt: new Date().toISOString(), mixed, sources, status };
 }
