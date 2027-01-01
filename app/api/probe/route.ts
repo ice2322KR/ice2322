@@ -3,36 +3,34 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export async function GET() {
   const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-  const urls = [
-    "https://www.ppomppu.co.kr/rss.php?id=freeboard",
-    "http://www.ppomppu.co.kr/rss.php?id=freeboard",
-    "https://www.ppomppu.co.kr/zboard/zboard.php?id=freeboard",
-    "https://m.ppomppu.co.kr/new/bbs_list.php?id=freeboard",
-    "https://www.ppomppu.co.kr/",
-    "https://www.clien.net/service/board/park",
-  ];
   const out: Record<string, unknown> = {};
-  await Promise.all(urls.map(async (url) => {
-    try {
-      const res = await fetch(url, { headers: { "User-Agent": UA, Accept: "*/*" }, redirect: "manual", cache: "no-store" });
-      const b = Buffer.from(await res.arrayBuffer());
-      out[url] = { status: res.status, len: b.length, enc: res.headers.get("content-encoding"), loc: res.headers.get("location"), items: b.toString("utf-8").split("<item>").length - 1, rows: b.toString("utf-8").split('data-role="list-row"').length - 1 };
-    } catch (e) {
-      out[url] = { err: String(e) + " " + String((e as any)?.cause?.message ?? "") };
+  const jar: Record<string, string> = {};
+  const grab = (res: Response) => {
+    const sc = (res.headers as any).getSetCookie ? (res.headers as any).getSetCookie() : [res.headers.get("set-cookie")].filter(Boolean);
+    for (const c of sc as string[]) {
+      const kv = c.split(";")[0];
+      const i = kv.indexOf("=");
+      if (i > 0) jar[kv.slice(0, i).trim()] = kv.slice(i + 1).trim();
     }
-  }));
-  // node https raw
-  try {
-    const https = await import("node:https");
-    out["nodehttps"] = await new Promise((resolve) => {
-      https.get("https://www.ppomppu.co.kr/rss.php?id=freeboard", { headers: { "User-Agent": UA, "Accept-Encoding": "identity" } }, (res) => {
-        const chunks: Buffer[] = [];
-        res.on("data", (c) => chunks.push(c));
-        res.on("end", () => resolve({ status: res.statusCode, len: Buffer.concat(chunks).length, headers: res.headers }));
-      }).on("error", (e) => resolve({ err: String(e) }));
-    });
-  } catch (e) {
-    out["nodehttps"] = String(e);
+    return sc;
+  };
+  const cookieHeader = () => Object.entries(jar).map(([k, v]) => k + "=" + v).join("; ");
+  let url = "https://www.ppomppu.co.kr/";
+  for (let i = 0; i < 4; i++) {
+    const res = await fetch(url, { headers: { "User-Agent": UA, Accept: "*/*", ...(cookieHeader() ? { Cookie: cookieHeader() } : {}) }, redirect: "manual", cache: "no-store" });
+    const b = Buffer.from(await res.arrayBuffer());
+    out["home" + i] = { url, status: res.status, len: b.length, loc: res.headers.get("location"), setCookie: grab(res) };
+    const loc = res.headers.get("location");
+    if (res.status >= 300 && res.status < 400 && loc) url = new URL(loc, url).toString();
+    else break;
   }
+  for (const ck of [cookieHeader(), "ppck=1"]) {
+    const res = await fetch("https://www.ppomppu.co.kr/rss.php?id=freeboard", { headers: { "User-Agent": UA, Accept: "*/*", Cookie: ck }, redirect: "manual", cache: "no-store" });
+    const b = Buffer.from(await res.arrayBuffer());
+    out["rss " + ck] = { status: res.status, len: b.length, items: b.toString("utf-8").split("<item>").length - 1 };
+  }
+  const res = await fetch("https://www.ppomppu.co.kr/zboard/zboard.php?id=freeboard", { headers: { "User-Agent": UA, Accept: "*/*", Cookie: cookieHeader() || "ppck=1" }, redirect: "manual", cache: "no-store" });
+  const b = Buffer.from(await res.arrayBuffer());
+  out["board with cookie"] = { status: res.status, len: b.length };
   return NextResponse.json(out);
 }
