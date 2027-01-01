@@ -80,9 +80,9 @@ function Thumb({ item }: { item: FeedItem }) {
   );
 }
 
-function Row({ item, rank, now, showSource }: { item: FeedItem; rank: number; now: number; showSource: boolean }) {
+function Row({ item, rank, now, showSource }: { item: FeedItem; rank: number; now: number | null; showSource: boolean }) {
   const s = SRC[item.source];
-  const t = timeAgo(item.publishedAt, now) ?? item.timeText ?? null;
+  const t = (now ? timeAgo(item.publishedAt, now) : null) ?? item.timeText ?? null;
   const meta: string[] = [];
   if (item.views != null) meta.push("조회 " + fmtNum(item.views));
   if (item.likes != null && item.likes > 0) meta.push((item.source === "clien" ? "공감 " : "추천 ") + fmtNum(item.likes));
@@ -120,7 +120,7 @@ export default function Home() {
   const [tab, setTab] = useState<Tab>("mixed");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [now, setNow] = useState(() => Date.now());
+  const [now, setNow] = useState<number | null>(null);
   const [q, setQ] = useState("");
   const [spinning, setSpinning] = useState(false);
   const lastLoad = useRef(0);
@@ -144,6 +144,7 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
+    setNow(Date.now());
     load();
     const id = setInterval(() => {
       if (document.visibilityState === "visible") load();
@@ -167,10 +168,10 @@ export default function Home() {
   }, [feed, tab]);
 
   const failed = feed?.status.filter((s) => !s.ok) ?? [];
-  const dateStr = new Intl.DateTimeFormat("ko-KR", { timeZone: "Asia/Seoul", month: "long", day: "numeric", weekday: "long" }).format(now);
-  const clock = new Intl.DateTimeFormat("ko-KR", { timeZone: "Asia/Seoul", hour: "numeric", minute: "2-digit" }).format(now);
-  const hour = parseInt(new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Seoul", hour: "numeric", hour12: false }).format(now), 10);
-  const greet = hour < 5 ? "편안한 밤이에요" : hour < 11 ? "좋은 아침이에요" : hour < 17 ? "좋은 오후예요" : hour < 21 ? "좋은 저녁이에요" : "편안한 밤이에요";
+  const dateStr = now ? new Intl.DateTimeFormat("ko-KR", { timeZone: "Asia/Seoul", month: "long", day: "numeric", weekday: "long" }).format(now) : " ";
+  const clock = now ? new Intl.DateTimeFormat("ko-KR", { timeZone: "Asia/Seoul", hour: "numeric", minute: "2-digit" }).format(now) : "";
+  const hour = now ? parseInt(new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Seoul", hour: "numeric", hour12: false }).format(now), 10) : 12;
+  const greet = !now ? " " : hour < 5 ? "편안한 밤이에요" : hour < 11 ? "좋은 아침이에요" : hour < 17 ? "좋은 오후예요" : hour < 21 ? "좋은 저녁이에요" : "편안한 밤이에요";
 
   const onSearch = (e: React.FormEvent) => {
     e.preventDefault();
