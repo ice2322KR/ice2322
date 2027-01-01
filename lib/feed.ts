@@ -587,7 +587,7 @@ async function fetchDcPage(url: string, referer: string, mobile = false): Promis
   return await res.text();
 }
 
-export async function fetchDcFresh(): Promise<{ items: FeedItem[]; via: string }> {
+async function fetchDcFresh(): Promise<{ items: FeedItem[]; via: string }> {
   // 공식 홈의 실시간 베스트가 Vercel에서 가장 안정적이어서 먼저 사용
   const attempts: { via: string; run: () => Promise<FeedItem[]> }[] = [
     { via: "main", run: async () => parseDcMain(await fetchDcPage("https://www.dcinside.com/", "https://www.dcinside.com/")) },
@@ -618,9 +618,8 @@ async function readDcCache(): Promise<DcSaved | null> {
   return saved && Date.now() - saved.savedAt < DC_CACHE_SECONDS * 1000 ? saved : null;
 }
 
-export async function getDcWithCache(simulateFailure = false): Promise<FeedItem[]> {
+async function fetchDc(): Promise<FeedItem[]> {
   try {
-    if (simulateFailure) throw new Error("테스트용 실패");
     const fresh = await fetchDcFresh();
     const saved: DcSaved = { items: fresh.items.map((x) => ({ ...x })), savedAt: Date.now(), via: fresh.via };
     lastDc = saved;
@@ -635,10 +634,6 @@ export async function getDcWithCache(simulateFailure = false): Promise<FeedItem[
     if (saved) return saved.items.map((x) => ({ ...x }));
     throw e;
   }
-}
-
-async function fetchDc(): Promise<FeedItem[]> {
-  return getDcWithCache();
 }
 
 /* ---------------- 썸네일 (og:image) ---------------- */
