@@ -256,7 +256,7 @@ export async function fetchPpomppu(): Promise<{ items: FeedItem[]; note: string 
       score: 0,
     });
   }
-  if (!items.length) throw new Error("뽐뿌 목록을 불러오지 못함");
+  if (!items.length) throw new Error("뽐뿌 목록을 불러오지 못함 (len=" + xml.length + ", item=" + xml.split("<item").length + ", head=" + xml.slice(0, 160).replace(/\s+/g, " ") + ")");
   return { items, note: "공식 RSS · 최신 글의 조회/추천/댓글" };
 }
 
