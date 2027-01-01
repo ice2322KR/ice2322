@@ -3,7 +3,7 @@ import { getFeed } from "@/lib/feed";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-export const preferredRegion = "iad1";
+export const preferredRegion = "icn1";
 export const maxDuration = 30;
 
 export async function GET() {
