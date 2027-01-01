@@ -15,6 +15,9 @@ const sites: Record<string, { url: string; marker: string; mobile?: boolean }> =
   mlbpark: { url: "https://mlbpark.donga.com/mp/best.php?b=bullpen&m=like", marker: 'class="txt" href="https://mlbpark.donga.com/mp/b.php?b=bullpen' },
   ouh: { url: "https://www.todayhumor.co.kr/board/list.php?table=bestofbest", marker: 'td class="subject"' },
   instiz: { url: "https://www.instiz.net/pt", marker: 'class="r' },
+  instizhot: { url: "https://www.instiz.net/hot.htm", marker: '조회' },
+  ruliweb2: { url: "https://bbs.ruliweb.com/best/humor_only", marker: 'class="subject_link' },
+  ruliweb3: { url: "https://m.ruliweb.com/best/all", marker: '/read/' },
   fmkorea: { url: "https://www.fmkorea.com/best", marker: 'class="hotdeal_var8"' },
   theqoo: { url: "https://theqoo.net/hot", marker: 'href="/hot/' },
 };

@@ -1,3 +1,5 @@
+import { getCache } from "@vercel/functions";
+
 // 서버 전용: 네이트 뉴스, 클리앙 모두의공원, 조선일보, 디시인사이드를 모아 실시간 인기 피드를 만든다.
 
 export type SourceId = "nate" | "clien" | "chosun" | "dc";
@@ -445,20 +447,198 @@ export function parseDc(html: string): FeedItem[] {
   return items;
 }
 
-async function fetchDc(): Promise<FeedItem[]> {
-  let last: unknown = null;
-  for (let i = 0; i < 2; i++) {
+const MOBILE_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
+
+function dcTime(t: string, now = Date.now()): string | null {
+  const absolute = kstToIso(t);
+  if (absolute) return absolute;
+  const m = /^(\d{1,2}):(\d{2})$/.exec(t.trim());
+  const kst = new Date(now + 9 * 3600e3);
+  if (m) {
+    let v = Date.UTC(kst.getUTCFullYear(), kst.getUTCMonth(), kst.getUTCDate(), +m[1], +m[2]) - 9 * 3600e3;
+    if (v > now + 5 * 60e3) v -= 86400e3;
+    return new Date(v).toISOString();
+  }
+  const rel = relToIso(t, now);
+  if (rel) return rel;
+  if (/방금/.test(t)) return new Date(now).toISOString();
+  const d = /^(\d{2}|\d{1,2})[./](\d{1,2})$/.exec(t.trim());
+  if (d) {
+    let v = Date.UTC(kst.getUTCFullYear(), +d[1] - 1, +d[2]) - 9 * 3600e3;
+    if (v > now + 86400e3) v = Date.UTC(kst.getUTCFullYear() - 1, +d[1] - 1, +d[2]) - 9 * 3600e3;
+    return new Date(v).toISOString();
+  }
+  return null;
+}
+
+function dcThumb(image: string | undefined | null): string | null {
+  if (!image) return null;
+  let v = decodeEntities(image);
+  if (v.startsWith("//")) v = "https:" + v;
+  if (v.startsWith("http://")) v = "https://" + v.slice(7);
+  return isDcImage(v) ? "/api/thumb?u=" + encodeURIComponent(v) : null;
+}
+
+function dcCount(text: string | undefined): number | null {
+  if (text == null) return null;
+  const t = text.replace(/조회|추천|댓글/g, "").replace(/[^\d.,천만]/g, "").trim();
+  const m = /^([\d,.]+)\s*([천만])?$/.exec(t);
+  if (!m) return null;
+  const n = parseFloat(m[1].replace(/,/g, ""));
+  if (Number.isNaN(n)) return null;
+  return Math.round(n * (m[2] === "만" ? 10000 : m[2] === "천" ? 1000 : 1));
+}
+
+// 디시인사이드 공식 홈페이지에 노출되는 실시간 베스트 목록
+export function parseDcMain(html: string): FeedItem[] {
+  const items: FeedItem[] = [];
+  const seen = new Set<string>();
+  const clean = html.replace(/<svg\b[\s\S]*?<\/svg>/gi, "");
+  for (const m of clean.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi)) {
+    const attrs = m[1], body = m[2];
+    if (!/\bsection_code="realtime_best_p"/.test(attrs)) continue;
+    if (/rtb-pin/.test(body)) continue; // 고정글 제외
+    const href = decodeEntities(/\bhref="([^"]+)"/.exec(attrs)?.[1] ?? "");
+    const no = /[?&]id=dcbest&no=(\d+)/.exec(href)?.[1];
+    if (!no || seen.has(no)) continue;
+    const titleHtml = /<span class="tit">([\s\S]*?)<em class="cmt">/.exec(body)?.[1]
+      ?? /<span class="tit">([\s\S]*?)<\/span>\s*<span class="meta">/.exec(body)?.[1]
+      ?? /<p class="th-tit">([\s\S]*?)<\/p>/.exec(body)?.[1] ?? "";
+    const title = strip(titleHtml.replace(/<i\b[^>]*>[\s\S]*?<\/i>/g, ""));
+    if (!title) continue;
+    const gallery = strip(/<span class="m-gall">([\s\S]*?)<\/span>/.exec(body)?.[1] ?? "");
+    const stats = [...body.matchAll(/<span class="m-stat">\s*<em class="sr">([\s\S]*?)<\/em>([\s\S]*?)<\/span>/g)];
+    const stat = (name: string) => {
+      const x = stats.find((z) => strip(z[1]) === name);
+      return x ? dcCount(strip(x[2])) : null;
+    };
+    const cmt = /<em class="cmt">([\s\S]*?)<\/em>/.exec(body)?.[1];
+    const time = strip(/<span class="m-time">([\s\S]*?)<\/span>/.exec(body)?.[1] ?? "");
+    seen.add(no);
+    items.push({
+      id: "dc-" + no,
+      source: "dc",
+      title,
+      url: "https://gall.dcinside.com/board/view/?id=dcbest&no=" + no,
+      thumb: dcThumb(/<img\b[^>]*\bsrc="([^"]+)"/i.exec(body)?.[1]),
+      views: stat("조회"),
+      comments: cmt != null ? dcCount(strip(cmt)) : null,
+      likes: stat("추천"),
+      publishedAt: time ? dcTime(time) : null,
+      tag: gallery || null,
+      score: 0,
+    });
+  }
+  return items;
+}
+
+export function parseDcMobile(html: string): FeedItem[] {
+  const items: FeedItem[] = [];
+  const seen = new Set<string>();
+  const clean = html.replace(/<template\b[\s\S]*?<\/template>/gi, "");
+  for (const part of clean.split(/<div class="gall-detail-lnktb">/).slice(1)) {
+    const body = part.split(/<div class="gall-detail-lnktb">/)[0];
+    const no = /\/board\/dcbest\/(\d+)/.exec(body)?.[1];
+    if (!no || seen.has(no)) continue;
+    const title = strip(/<span class="subjectin">([\s\S]*?)<\/span>/.exec(body)?.[1] ?? "");
+    if (!title) continue;
+    const info = /<ul class="ginfo[^"]*">([\s\S]*?)<\/ul>/.exec(body)?.[1] ?? "";
+    const lis = [...info.matchAll(/<li\b([^>]*)>([\s\S]*?)<\/li>/g)].map((x) => ({ attrs: x[1], text: strip(x[2]) }));
+    const time = lis.find((x) => /^(\d{1,2}:\d{2}|\d{1,2}[./]\d{1,2}|\d+\s*(분|시간|일)\s*전|방금)/.test(x.text))?.text ?? "";
+    const views = lis.find((x) => x.text.startsWith("조회"))?.text;
+    const likes = lis.find((x) => x.text.startsWith("추천") || /up-add/.test(x.attrs))?.text;
+    const comments = /<span class="ct[^"]*">([\s\S]*?)<\/span>/.exec(body)?.[1];
+    const imgTag = /<div class="thum-img">\s*(<img\b[^>]*>)/i.exec(body)?.[1] ?? "";
+    seen.add(no);
+    items.push({
+      id: "dc-" + no,
+      source: "dc",
+      title,
+      url: "https://gall.dcinside.com/board/view/?id=dcbest&no=" + no,
+      thumb: dcThumb(/\bdata-original="([^"]+)"/.exec(imgTag)?.[1] ?? /\bsrc="([^"]+)"/.exec(imgTag)?.[1]),
+      views: dcCount(views),
+      comments: comments != null ? dcCount(strip(comments)) : 0,
+      likes: dcCount(likes),
+      publishedAt: time ? dcTime(time) : null,
+      score: 0,
+    });
+  }
+  return items;
+}
+
+type DcSaved = { items: FeedItem[]; savedAt: number; via: string };
+const DC_CACHE_KEY = "dcbest-last-success-v1";
+const DC_CACHE_SECONDS = 6 * 60 * 60;
+let lastDc: DcSaved | null = null;
+
+async function fetchDcPage(url: string, referer: string, mobile = false): Promise<string> {
+  if (!mobile) return fetchText(url, 5000, undefined, referer);
+  const res = await fetch(url, {
+    signal: AbortSignal.timeout(5000),
+    redirect: "follow",
+    headers: {
+      "User-Agent": MOBILE_UA,
+      Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+      "Accept-Language": "ko-KR,ko;q=0.9,en;q=0.8",
+      Referer: referer,
+    },
+  });
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  return await res.text();
+}
+
+export async function fetchDcFresh(): Promise<{ items: FeedItem[]; via: string }> {
+  // 공식 홈의 실시간 베스트가 Vercel에서 가장 안정적이어서 먼저 사용
+  const attempts: { via: string; run: () => Promise<FeedItem[]> }[] = [
+    { via: "main", run: async () => parseDcMain(await fetchDcPage("https://www.dcinside.com/", "https://www.dcinside.com/")) },
+    { via: "mobile", run: async () => parseDcMobile(await fetchDcPage("https://m.dcinside.com/board/dcbest", "https://m.dcinside.com/", true)) },
+    { via: "gallery", run: async () => parseDc(await fetchDcPage("https://gall.dcinside.com/board/lists/?id=dcbest", "https://gall.dcinside.com/")) },
+  ];
+  const errors: string[] = [];
+  for (const a of attempts) {
     try {
-      const html = await fetchText("https://gall.dcinside.com/board/lists/?id=dcbest", 8000, undefined, "https://gall.dcinside.com/");
-      const items = parseDc(html);
-      if (items.length) return items;
-      last = new Error("디시인사이드 목록을 불러오지 못함");
+      const items = await a.run();
+      if (items.length) return { items, via: a.via };
+      errors.push(a.via + ": 목록 없음");
     } catch (e) {
-      last = e;
-      if (/HTTP (403|429)/.test(String(e))) break;
+      errors.push(a.via + ": " + ((e as Error)?.message ?? String(e)));
     }
   }
-  throw last;
+  throw new Error(errors.join("; "));
+}
+
+async function readDcCache(): Promise<DcSaved | null> {
+  let saved = lastDc;
+  try {
+    const v = (await getCache().get(DC_CACHE_KEY)) as DcSaved | null;
+    if (v && Array.isArray(v.items) && v.items.length && (!saved || v.savedAt > saved.savedAt)) saved = v;
+  } catch {
+    // 로컬 환경 등에서 런타임 캐시를 쓸 수 없으면 메모리 캐시 사용
+  }
+  return saved && Date.now() - saved.savedAt < DC_CACHE_SECONDS * 1000 ? saved : null;
+}
+
+export async function getDcWithCache(simulateFailure = false): Promise<FeedItem[]> {
+  try {
+    if (simulateFailure) throw new Error("테스트용 실패");
+    const fresh = await fetchDcFresh();
+    const saved: DcSaved = { items: fresh.items.map((x) => ({ ...x })), savedAt: Date.now(), via: fresh.via };
+    lastDc = saved;
+    try {
+      await getCache().set(DC_CACHE_KEY, saved, { ttl: DC_CACHE_SECONDS });
+    } catch {
+      // 메모리 캐시는 유지
+    }
+    return fresh.items;
+  } catch (e) {
+    const saved = await readDcCache();
+    if (saved) return saved.items.map((x) => ({ ...x }));
+    throw e;
+  }
+}
+
+async function fetchDc(): Promise<FeedItem[]> {
+  return getDcWithCache();
 }
 
 /* ---------------- 썸네일 (og:image) ---------------- */
