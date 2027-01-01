@@ -52,16 +52,16 @@ function noteErr(url: string, e: unknown) {
   if (fetchErrors.length > 30) fetchErrors.shift();
 }
 
-async function fetchBuf(url: string, timeoutMs = 8000): Promise<Buffer> {
+async function fetchBuf(url: string, timeoutMs = 8000, mode = 0): Promise<Buffer> {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const res = await fetch(url, {
+      ...(mode === 1 ? ({ cache: "no-store" } as RequestInit) : {}),
       signal: ctrl.signal,
-      cache: "no-store",
       redirect: "follow",
       headers: {
-        "User-Agent": UA,
+        "User-Agent": mode === 2 ? "curl/8.5.0" : UA,
         Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "ko-KR,ko;q=0.9,en;q=0.8",
       },
@@ -76,8 +76,8 @@ async function fetchBuf(url: string, timeoutMs = 8000): Promise<Buffer> {
   }
 }
 
-async function fetchText(url: string, timeoutMs = 8000, charset?: string): Promise<string> {
-  const buf = await fetchBuf(url, timeoutMs);
+async function fetchText(url: string, timeoutMs = 8000, charset?: string, mode = 0): Promise<string> {
+  const buf = await fetchBuf(url, timeoutMs, mode);
   if (charset) return new TextDecoder(charset).decode(buf);
   const head = buf.subarray(0, 2048).toString("latin1");
   const m = /charset=["']?\s*([\w-]+)/i.exec(head);
@@ -231,7 +231,17 @@ export async function fetchClien(now: number): Promise<FeedItem[]> {
 
 export async function fetchPpomppu(): Promise<{ items: FeedItem[]; note: string }> {
   // 게시판 HTML은 해외/클라우드 IP에서 403이 나서, 조회·추천·댓글 수가 들어 있는 공식 RSS를 사용
-  const xml = await fetchText("https://www.ppomppu.co.kr/rss.php?id=freeboard", 9000);
+  let xml = "";
+  const tries: string[] = [];
+  for (const mode of [0, 1, 2]) {
+    try {
+      xml = await fetchText("https://www.ppomppu.co.kr/rss.php?id=freeboard", 9000, undefined, mode);
+      tries.push("m" + mode + "=" + xml.length);
+      if (xml.includes("<item>")) break;
+    } catch (e) {
+      tries.push("m" + mode + "=ERR " + (e as Error).message);
+    }
+  }
   const items: FeedItem[] = [];
   for (const raw of xml.split("<item>").slice(1)) {
     const it = raw.split("</item>")[0];
@@ -256,7 +266,7 @@ export async function fetchPpomppu(): Promise<{ items: FeedItem[]; note: string 
       score: 0,
     });
   }
-  if (!items.length) throw new Error("뽐뿌 목록을 불러오지 못함 (len=" + xml.length + ", item=" + xml.split("<item").length + ", head=" + xml.slice(0, 160).replace(/\s+/g, " ") + ")");
+  if (!items.length) throw new Error("뽐뿌 목록을 불러오지 못함 (" + tries.join(",") + ", len=" + xml.length + ", item=" + xml.split("<item").length + ", head=" + xml.slice(0, 160).replace(/\s+/g, " ") + ")");
   return { items, note: "공식 RSS · 최신 글의 조회/추천/댓글" };
 }
 
