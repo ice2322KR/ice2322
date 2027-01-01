@@ -1,29 +1,38 @@
 import { NextResponse } from "next/server";
-import { fetchPpomppu } from "@/lib/feed";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export async function GET() {
-  const out: Record<string, unknown> = {};
   const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-  const url = "https://www.ppomppu.co.kr/rss.php?id=freeboard";
-  for (const [name, init] of [
-    ["manual_star", { headers: { "User-Agent": UA, Accept: "*/*" }, redirect: "manual" }],
-    ["follow_star", { headers: { "User-Agent": UA, Accept: "*/*" }, redirect: "follow" }],
-    ["follow_nostore", { headers: { "User-Agent": UA, Accept: "*/*" }, redirect: "follow", cache: "no-store" }],
-  ] as const) {
+  const urls = [
+    "https://www.ppomppu.co.kr/rss.php?id=freeboard",
+    "http://www.ppomppu.co.kr/rss.php?id=freeboard",
+    "https://www.ppomppu.co.kr/zboard/zboard.php?id=freeboard",
+    "https://m.ppomppu.co.kr/new/bbs_list.php?id=freeboard",
+    "https://www.ppomppu.co.kr/",
+    "https://www.clien.net/service/board/park",
+  ];
+  const out: Record<string, unknown> = {};
+  await Promise.all(urls.map(async (url) => {
     try {
-      const res = await fetch(url, init as RequestInit);
+      const res = await fetch(url, { headers: { "User-Agent": UA, Accept: "*/*" }, redirect: "manual", cache: "no-store" });
       const b = Buffer.from(await res.arrayBuffer());
-      out[name] = { status: res.status, len: b.length, loc: res.headers.get("location") };
+      out[url] = { status: res.status, len: b.length, enc: res.headers.get("content-encoding"), loc: res.headers.get("location"), items: b.toString("utf-8").split("<item>").length - 1, rows: b.toString("utf-8").split('data-role="list-row"').length - 1 };
     } catch (e) {
-      out[name] = { err: String(e) };
+      out[url] = { err: String(e) + " " + String((e as any)?.cause?.message ?? "") };
     }
-  }
+  }));
+  // node https raw
   try {
-    const r = await fetchPpomppu();
-    out.fn = { count: r.items.length };
+    const https = await import("node:https");
+    out["nodehttps"] = await new Promise((resolve) => {
+      https.get("https://www.ppomppu.co.kr/rss.php?id=freeboard", { headers: { "User-Agent": UA, "Accept-Encoding": "identity" } }, (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => resolve({ status: res.statusCode, len: Buffer.concat(chunks).length, headers: res.headers }));
+      }).on("error", (e) => resolve({ err: String(e) }));
+    });
   } catch (e) {
-    out.fn = { err: String((e as Error).message) };
+    out["nodehttps"] = String(e);
   }
   return NextResponse.json(out);
 }
