@@ -32,6 +32,7 @@ export interface Feed {
   mixed: FeedItem[];
   sources: Record<SourceId, FeedItem[]>;
   status: SourceStatus[];
+  fetchErrors?: string[];
 }
 
 const UA =
@@ -43,6 +44,13 @@ export const SOURCE_NAMES: Record<SourceId, string> = {
   ppomppu: "뽐뿌 뽐뿌게시판",
   chosun: "조선일보",
 };
+
+const fetchErrors: string[] = [];
+function noteErr(url: string, e: unknown) {
+  const err = e as Error & { cause?: Error & { code?: string } };
+  fetchErrors.push(new URL(url).hostname + ": " + (err?.name ?? "") + " " + (err?.message ?? String(e)) + (err?.cause ? " / " + (err.cause.code ?? "") + " " + err.cause.message : ""));
+  if (fetchErrors.length > 30) fetchErrors.shift();
+}
 
 async function fetchBuf(url: string, timeoutMs = 8000): Promise<Buffer> {
   const ctrl = new AbortController();
@@ -60,6 +68,9 @@ async function fetchBuf(url: string, timeoutMs = 8000): Promise<Buffer> {
     });
     if (!res.ok) throw new Error("HTTP " + res.status);
     return Buffer.from(await res.arrayBuffer());
+  } catch (e) {
+    noteErr(url, e);
+    throw e;
   } finally {
     clearTimeout(t);
   }
@@ -541,5 +552,5 @@ async function buildFeed(): Promise<Feed> {
     x.thumb = await ogImage(x.url);
   });
 
-  return { updatedAt: new Date().toISOString(), mixed, sources, status };
+  return { updatedAt: new Date().toISOString(), mixed, sources, status, fetchErrors: [...fetchErrors] };
 }
