@@ -46,6 +46,7 @@ export const SOURCE_NAMES: Record<SourceId, string> = {
 };
 
 const fetchErrors: string[] = [];
+const tries_global: string[] = [];
 function noteErr(url: string, e: unknown) {
   const err = e as Error & { cause?: Error & { code?: string } };
   fetchErrors.push(new URL(url).hostname + ": " + (err?.name ?? "") + " " + (err?.message ?? String(e)) + (err?.cause ? " / " + (err.cause.code ?? "") + " " + err.cause.message : ""));
@@ -77,7 +78,28 @@ async function fetchBuf(url: string, timeoutMs = 8000, mode = 0): Promise<Buffer
 }
 
 async function fetchText(url: string, timeoutMs = 8000, charset?: string, mode = 0): Promise<string> {
+  if (mode === 3 || mode === 4) {
+    const https = await import("node:https");
+    return await new Promise<string>((resolve, reject) => {
+      const req = https.get(url, { headers: { "User-Agent": UA, Accept: "*/*", "Accept-Language": "ko-KR,ko;q=0.9", "Accept-Encoding": mode === 3 ? "gzip" : "identity" } }, (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", async () => {
+          let buf = Buffer.concat(chunks);
+          const enc = String(res.headers["content-encoding"] ?? "");
+          try {
+            if (enc.includes("gzip")) buf = (await import("node:zlib")).gunzipSync(buf);
+          } catch {}
+          tries_global.push("node" + mode + " status=" + res.statusCode + " enc=" + enc + " raw=" + Buffer.concat(chunks).length + " len=" + buf.length);
+          resolve(buf.toString("utf-8"));
+        });
+      });
+      req.on("error", reject);
+      req.setTimeout(timeoutMs, () => req.destroy(new Error("timeout")));
+    });
+  }
   const buf = await fetchBuf(url, timeoutMs, mode);
+  if (url.includes("ppomppu")) tries_global.push("fetch" + mode + " len=" + buf.length);
   if (charset) return new TextDecoder(charset).decode(buf);
   const head = buf.subarray(0, 2048).toString("latin1");
   const m = /charset=["']?\s*([\w-]+)/i.exec(head);
@@ -233,7 +255,8 @@ export async function fetchPpomppu(): Promise<{ items: FeedItem[]; note: string 
   // 게시판 HTML은 해외/클라우드 IP에서 403이 나서, 조회·추천·댓글 수가 들어 있는 공식 RSS를 사용
   let xml = "";
   const tries: string[] = [];
-  for (const mode of [0, 1, 2]) {
+  tries_global.length = 0;
+  for (const mode of [0, 3, 4]) {
     try {
       xml = await fetchText("https://www.ppomppu.co.kr/rss.php?id=freeboard", 9000, undefined, mode);
       tries.push("m" + mode + "=" + xml.length);
