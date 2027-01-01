@@ -156,3 +156,47 @@ button { font: inherit; color: inherit; }
   .title { font-size: 15.5px; }
   .thumb { width: 62px; height: 62px; border-radius: 10px; }
 }
+
+.letter {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 48px; height: 48px; padding: 0; border-radius: 15px;
+  background: var(--c); color: #fff; font-size: 27px; line-height: 1;
+  font-weight: 850; letter-spacing: 0; vertical-align: middle;
+}
+.shortcuts { gap: 10px; margin-top: 16px; }
+.shortcuts a {
+  width: 50px; height: 50px; padding: 0; border-radius: 16px;
+  background: var(--c); color: #fff; font-size: 28px; font-weight: 850;
+  transition: transform 0.15s, filter 0.15s;
+}
+.shortcuts a:hover { background: var(--c); transform: translateY(-1px); filter: brightness(1.08); }
+.tabs { border-radius: 16px; flex-wrap: nowrap; }
+.tabs button { flex: 1 1 0; min-width: 0; padding: 6px 4px; }
+.tabs button:first-child { flex: 1.35 1 0; font-size: 15px; }
+.tabs .letter { width: 42px; height: 42px; border-radius: 13px; font-size: 24px; opacity: 0.78; }
+.tabs button.on .letter { opacity: 1; }
+.cardHead { align-items: center; }
+.cardHead .letter { width: 38px; height: 38px; border-radius: 11px; font-size: 22px; }
+.badge.letter { width: 28px; height: 28px; padding: 0; border-radius: 9px; background: var(--c); color: #fff; font-size: 17px; font-weight: 850; }
+.thumb.placeholder span { font-size: 34px; font-weight: 850; color: var(--c); opacity: 1; line-height: 1; }
+@media (max-width: 600px) {
+  .shortcuts a, .shortcuts a.letter { width: 46px; height: 46px; font-size: 26px; }
+  .tabs button { padding: 5px 2px; }
+  .tabs button:first-child { font-size: 13.5px; }
+  .tabs .letter { width: 40px; height: 40px; font-size: 23px; }
+  .thumb.placeholder span { font-size: 30px; }
+}
+
+@media (max-width: 600px) {
+  .meta { column-gap: 7px; font-size: 12px; }
+  .badge.letter { width: 27px; height: 27px; font-size: 16px; }
+}
+
+@media (max-width: 600px) {
+  .tabs { gap: 2px; }
+  .tabs button:first-child { flex: 1.6 1 0; font-size: 13px; }
+  .tabs .letter { width: 38px; height: 38px; font-size: 22px; }
+}
+@media (prefers-color-scheme: dark) {
+  .thumb.placeholder span { filter: brightness(1.45); }
+}

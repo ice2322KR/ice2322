@@ -1,6 +1,6 @@
-// 서버 전용: 네이버 뉴스, 클리앙 모두의공원, 뽐뿌 뽐뿌게시판, 조선일보를 모아 실시간 인기 피드를 만든다.
+// 서버 전용: 네이트 뉴스, 클리앙 모두의공원, 조선일보, 디시인사이드를 모아 실시간 인기 피드를 만든다.
 
-export type SourceId = "naver" | "clien" | "ppomppu" | "chosun";
+export type SourceId = "nate" | "clien" | "chosun" | "dc";
 
 export interface FeedItem {
   id: string;
@@ -32,74 +32,38 @@ export interface Feed {
   mixed: FeedItem[];
   sources: Record<SourceId, FeedItem[]>;
   status: SourceStatus[];
-  fetchErrors?: string[];
 }
 
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 export const SOURCE_NAMES: Record<SourceId, string> = {
-  naver: "네이버 뉴스",
+  nate: "네이트 뉴스",
   clien: "클리앙 모두의공원",
-  ppomppu: "뽐뿌 뽐뿌게시판",
   chosun: "조선일보",
+  dc: "디시인사이드 실시간 베스트",
 };
 
-const fetchErrors: string[] = [];
-const tries_global: string[] = [];
-function noteErr(url: string, e: unknown) {
-  const err = e as Error & { cause?: Error & { code?: string } };
-  fetchErrors.push(new URL(url).hostname + ": " + (err?.name ?? "") + " " + (err?.message ?? String(e)) + (err?.cause ? " / " + (err.cause.code ?? "") + " " + err.cause.message : ""));
-  if (fetchErrors.length > 30) fetchErrors.shift();
-}
-
-async function fetchBuf(url: string, timeoutMs = 8000, mode = 0): Promise<Buffer> {
+async function fetchText(url: string, timeoutMs = 8000, charset?: string, referer?: string): Promise<string> {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), timeoutMs);
+  let buf: Buffer;
   try {
     const res = await fetch(url, {
-      ...(mode === 1 ? ({ cache: "no-store" } as RequestInit) : {}),
       signal: ctrl.signal,
       redirect: "follow",
       headers: {
-        "User-Agent": mode === 2 ? "curl/8.5.0" : UA,
+        "User-Agent": UA,
         Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "ko-KR,ko;q=0.9,en;q=0.8",
+        ...(referer ? { Referer: referer } : {}),
       },
     });
     if (!res.ok) throw new Error("HTTP " + res.status);
-    return Buffer.from(await res.arrayBuffer());
-  } catch (e) {
-    noteErr(url, e);
-    throw e;
+    buf = Buffer.from(await res.arrayBuffer());
   } finally {
     clearTimeout(t);
   }
-}
-
-async function fetchText(url: string, timeoutMs = 8000, charset?: string, mode = 0): Promise<string> {
-  if (mode === 3 || mode === 4) {
-    const https = await import("node:https");
-    return await new Promise<string>((resolve, reject) => {
-      const req = https.get(url, { headers: { "User-Agent": UA, Accept: "*/*", "Accept-Language": "ko-KR,ko;q=0.9", "Accept-Encoding": mode === 3 ? "gzip" : "identity" } }, (res) => {
-        const chunks: Buffer[] = [];
-        res.on("data", (c) => chunks.push(c));
-        res.on("end", async () => {
-          let buf = Buffer.concat(chunks);
-          const enc = String(res.headers["content-encoding"] ?? "");
-          try {
-            if (enc.includes("gzip")) buf = (await import("node:zlib")).gunzipSync(buf);
-          } catch {}
-          tries_global.push("node" + mode + " status=" + res.statusCode + " enc=" + enc + " raw=" + Buffer.concat(chunks).length + " len=" + buf.length);
-          resolve(buf.toString("utf-8"));
-        });
-      });
-      req.on("error", reject);
-      req.setTimeout(timeoutMs, () => req.destroy(new Error("timeout")));
-    });
-  }
-  const buf = await fetchBuf(url, timeoutMs, mode);
-  if (url.includes("ppomppu")) tries_global.push("fetch" + mode + " len=" + buf.length);
   if (charset) return new TextDecoder(charset).decode(buf);
   const head = buf.subarray(0, 2048).toString("latin1");
   const m = /charset=["']?\s*([\w-]+)/i.exec(head);
@@ -170,38 +134,99 @@ async function mapLimit<T, R>(arr: T[], limit: number, fn: (x: T) => Promise<R>)
   return out;
 }
 
-/* ---------------- 네이버 뉴스 랭킹 (많이 본 뉴스) ---------------- */
+/* ---------------- 네이트 뉴스 랭킹 (조회순) ---------------- */
 
-export interface NaverEntry {
+export interface NateEntry {
   press: string;
   rank: number;
   title: string;
   url: string;
   thumb: string | null;
-  timeText: string | null;
+  date: string | null;
 }
 
-export async function fetchNaverRanking(): Promise<NaverEntry[]> {
-  const html = await fetchText("https://news.naver.com/main/ranking/popularDay.naver", 9000, "euc-kr");
-  const out: NaverEntry[] = [];
-  const boxes = html.split('<div class="rankingnews_box">').slice(1);
-  for (const b of boxes) {
-    const press = strip(/<strong class="rankingnews_name">(.*?)<\/strong>/s.exec(b)?.[1] ?? "");
-    const lis = b.split(/<li>/).slice(1);
-    for (const li of lis) {
-      const rank = parseInt(/list_ranking_num">\s*(\d+)/.exec(li)?.[1] ?? "0", 10);
-      const a = /<a href="([^"]+)" class="list_title[^"]*"[^>]*>(.*?)<\/a>/s.exec(li);
-      if (!a || !rank) continue;
-      const imgBlock = /class="list_img[\s\S]*?<img[^>]*src="([^"]+)"/.exec(li);
-      let thumb = imgBlock ? decodeEntities(imgBlock[1]) : null;
-      if (thumb && /errorimage|noimage/.test(thumb)) thumb = null;
-      if (thumb) thumb = thumb.replace(/type=nf\d+_\d+/, "type=nf200_200");
-      const timeText = strip(/<span class="list_time[^"]*">(.*?)<\/span>/s.exec(li)?.[1] ?? "") || null;
-      out.push({ press, rank, title: strip(a[2]), url: decodeEntities(a[1]), thumb, timeText });
+async function fetchNatePage(url: string): Promise<NateEntry[]> {
+  const html = await fetchText(url, 9000, "euc-kr");
+  const out: NateEntry[] = [];
+  const seen = new Set<string>();
+  const chunks = html.split(/<dl class="mduRank\b/).slice(1);
+  for (const raw of chunks) {
+    const c = raw.slice(0, 3000);
+    const rank = parseInt(/<dt>\s*<em>(\d+)<\/em>/.exec(c)?.[1] ?? "0", 10);
+    const a = /<a\b[^>]*href="([^"]*news\.nate\.com\/view\/([0-9a-zA-Z]+)[^"]*)"[^>]*>([\s\S]*?)<\/a>/.exec(c);
+    if (!a || !rank || seen.has(a[2])) continue;
+    const title = strip(/<h2\b[^>]*>([\s\S]*?)<\/h2>/.exec(c)?.[1] ?? "");
+    if (!title) continue;
+    seen.add(a[2]);
+    const medium = /<span class="medium[^"]*">([\s\S]*?)<\/span>/.exec(c)?.[1] ?? "";
+    const idDate = /^(\d{4})(\d{2})(\d{2})/.exec(a[2]);
+    let thumb = /<img\b[^>]*\bsrc="([^"]+)"/.exec(a[3])?.[1] ?? null;
+    if (thumb) {
+      thumb = decodeEntities(thumb);
+      if (thumb.startsWith("//")) thumb = "https:" + thumb;
+      if (/no_?image|blank/i.test(thumb)) thumb = null;
     }
+    out.push({
+      press: strip(medium.split("<em")[0]),
+      rank,
+      title,
+      url: "https://news.nate.com/view/" + a[2],
+      thumb,
+      date: idDate ? idDate[1] + "-" + idDate[2] + "-" + idDate[3] : null,
+    });
   }
-  if (!out.length) throw new Error("네이버 랭킹 항목을 찾지 못함");
-  return out;
+  if (!out.length) throw new Error("네이트 랭킹 항목을 찾지 못함");
+  return out.sort((a, b) => a.rank - b.rank);
+}
+
+export async function fetchNateRanking(): Promise<NateEntry[]> {
+  try {
+    return await fetchNatePage("https://news.nate.com/rank/pop");
+  } catch {
+    return await fetchNatePage("https://news.nate.com/rank/");
+  }
+}
+
+interface NateInfo {
+  title: string | null;
+  original: string | null;
+  thumb: string | null;
+  publishedAt: string | null;
+}
+const nateInfoCache = new Map<string, { v: NateInfo; t: number }>();
+
+async function nateArticleInfo(url: string): Promise<NateInfo> {
+  const c = nateInfoCache.get(url);
+  if (c && Date.now() - c.t < 6 * 3600e3) return c.v;
+  const html = await fetchText(url, 6000, "euc-kr");
+  const title = /<meta property="og:title" content="([^"]+)"/.exec(html)?.[1];
+  const thumb = /<meta property="og:image" content="([^"]+)"/.exec(html)?.[1];
+  const dt = /<span class="firstDate">[\s\S]*?<em>([^<]+)<\/em>/.exec(html)?.[1];
+  const orig = /https?:\/\/www\.chosun\.com\/[^"'\s<>]+\?utm_source=nate(?:&amp;|&)utm_medium=referral(?:&amp;|&)utm_campaign=nate-news/.exec(html)?.[0];
+  let image = thumb ? decodeEntities(thumb) : null;
+  if (image?.startsWith("//")) image = "https:" + image;
+  if (image && (!/^https?:\/\//.test(image) || /no_?image|noimg/i.test(image))) image = null;
+  const v: NateInfo = {
+    title: title ? strip(title).replace(/\s*[:|]\s*네이트(?:\s*[가-힣]+)?\s*$/, "") : null,
+    original: orig ? decodeEntities(orig).split("?")[0] : null,
+    thumb: image,
+    publishedAt: dt ? kstToIso(dt) : null,
+  };
+  nateInfoCache.set(url, { v, t: Date.now() });
+  if (nateInfoCache.size > 1000) nateInfoCache.clear();
+  return v;
+}
+
+async function enrichNate(x: FeedItem, chosun = false): Promise<void> {
+  try {
+    const info = await nateArticleInfo(x.url);
+    if (info.title) x.title = info.title;
+    if (info.publishedAt) x.publishedAt = info.publishedAt;
+    if (!x.thumb) x.thumb = info.thumb;
+    if (chosun && info.original) x.url = info.original;
+  } catch {
+    // 기사 상세를 못 가져와도 목록 정보는 유지
+  }
 }
 
 /* ---------------- 클리앙 모두의공원 ---------------- */
@@ -261,61 +286,6 @@ export async function fetchClien(now: number): Promise<FeedItem[]> {
   return recent.length >= 15 ? recent : items;
 }
 
-/* ---------------- 뽐뿌 뽐뿌게시판 ---------------- */
-
-export async function fetchPpomppu(): Promise<{ items: FeedItem[]; note: string }> {
-  // 게시판 HTML은 해외/클라우드 IP에서 403이 나서, 조회·추천·댓글 수가 들어 있는 공식 RSS를 사용
-  const UA2 = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-  let xml = "";
-  let lastErr = "";
-  for (let attempt = 0; attempt < 3 && !xml.includes("<item>"); attempt++) {
-    try {
-      const ctrl = new AbortController();
-      const t = setTimeout(() => ctrl.abort(), 9000);
-      const res = await fetch("https://www.ppomppu.co.kr/rss.php?id=freeboard", {
-        signal: ctrl.signal,
-        cache: "no-store",
-        redirect: "follow",
-        headers: { "User-Agent": UA2, Accept: "*/*" },
-      });
-      clearTimeout(t);
-      if (!res.ok) {
-        lastErr = "HTTP " + res.status;
-        continue;
-      }
-      xml = Buffer.from(await res.arrayBuffer()).toString("utf-8");
-      if (!xml.includes("<item>")) lastErr = "empty " + xml.length;
-    } catch (e) {
-      lastErr = String((e as Error)?.message ?? e);
-    }
-  }
-  const items: FeedItem[] = [];
-  for (const raw of xml.split("<item>").slice(1)) {
-    const it = raw.split("</item>")[0];
-    const title = strip(/<title>([\s\S]*?)<\/title>/.exec(it)?.[1] ?? "");
-    const link = decodeEntities((/<link>([\s\S]*?)<\/link>/.exec(it)?.[1] ?? "").trim());
-    const no = /no=(\d+)/.exec(link)?.[1];
-    if (!title || !no) continue;
-    const pub = /<pubDate>(.*?)<\/pubDate>/.exec(it)?.[1];
-    const hits = /<hits>\s*\[(\d+)\|(\d+)\|(\d+)\|(\d+)\]/.exec(it);
-    const d = pub ? new Date(pub) : null;
-    items.push({
-      id: "ppomppu-" + no,
-      source: "ppomppu",
-      title,
-      url: "https://www.ppomppu.co.kr/zboard/view.php?id=freeboard&no=" + no,
-      thumb: null,
-      likes: hits ? parseInt(hits[1], 10) : null,
-      views: hits ? parseInt(hits[2], 10) : null,
-      comments: hits ? parseInt(hits[3], 10) : null,
-      publishedAt: d && !isNaN(d.getTime()) ? d.toISOString() : null,
-      score: 0,
-    });
-  }
-  if (!items.length) throw new Error("뽐뿌 목록을 불러오지 못함" + (lastErr ? " (" + lastErr + ")" : ""));
-  return { items, note: "공식 RSS · 최신 글의 조회/추천/댓글" };
-}
-
 /* ---------------- 조선일보 ---------------- */
 
 interface ChosunHead {
@@ -349,59 +319,54 @@ export async function fetchChosunMain(): Promise<ChosunHead[]> {
   return out;
 }
 
-async function naverArticleInfo(url: string): Promise<{ original: string | null; thumb: string | null; publishedAt: string | null }> {
-  const html = await fetchText(url, 7000);
-  const orig = /href="([^"]+)"[^>]*class="media_end_head_origin_link"/.exec(html)?.[1] ?? null;
-  const thumb = /<meta property="og:image" content="([^"]+)"/.exec(html)?.[1] ?? null;
-  const dt = /data-date-time="([^"]+)"/.exec(html)?.[1] ?? null;
-  return {
-    original: orig ? decodeEntities(orig).replace(/\?utm_.*$/, "") : null,
-    thumb: thumb ? decodeEntities(thumb) : null,
-    publishedAt: dt ? kstToIso(dt) : null,
-  };
-}
+// 혼합 피드에서만 같은 기사가 반복되지 않도록 네이트 원본 주소를 기억한다.
+const nateAlias = new WeakMap<FeedItem, string>();
 
-async function buildChosun(naver: NaverEntry[] | null, now: number): Promise<{ items: FeedItem[]; note: string }> {
-  const [mainR, popR] = await Promise.allSettled([
+async function buildChosun(nateP: Promise<NateEntry[] | null>): Promise<{ items: FeedItem[]; note: string }> {
+  const [mainR, extraR] = await Promise.allSettled([
     fetchChosunMain(),
-    (async () => {
-      const ranking = naver ?? (await fetchNaverRanking());
-      const top = ranking.filter((e) => e.press === "조선일보").sort((a, b) => a.rank - b.rank).slice(0, 5);
-      return mapLimit(top, 5, async (e) => {
-        try {
-          return { e, info: await naverArticleInfo(e.url) };
-        } catch {
-          return { e, info: { original: null, thumb: e.thumb, publishedAt: null } };
-        }
-      });
-    })(),
+    Promise.allSettled([
+      fetchNatePage("https://news.nate.com/rank/cmt"),
+      fetchNatePage("https://news.nate.com/rank/interest?sc=all&p=day"),
+    ]),
   ]);
+  const nate = await nateP;
   const main = mainR.status === "fulfilled" ? mainR.value : [];
-  const pop = popR.status === "fulfilled" ? popR.value : [];
-  if (!main.length && !pop.length) throw new Error("조선일보를 불러오지 못함");
-
-  const items: FeedItem[] = [];
-  const used = new Set<string>();
-  pop.forEach(({ e, info }, i) => {
-    const url = info.original ?? e.url;
-    used.add(url);
-    const publishedAt = info.publishedAt ?? (e.timeText ? relToIso(e.timeText, now) : null);
-    items.push({
-      id: "chosun-pop-" + i,
-      source: "chosun",
-      title: e.title,
-      url,
-      thumb: info.thumb ?? e.thumb,
-      views: null,
-      comments: null,
-      likes: null,
-      press: "조선일보",
-      publishedAt,
-      timeText: e.timeText,
-      tag: "많이 본 " + e.rank + "위",
-      score: 1 - i * 0.07,
-    });
+  const extra = extraR.status === "fulfilled" ? extraR.value.flatMap((r) => r.status === "fulfilled" ? [r.value] : []) : [];
+  const seen = new Set<string>();
+  const popular: { e: NateEntry; label: string }[] = [];
+  const labels = ["조회", "댓글", "관심"];
+  [nate ?? [], ...extra].forEach((list, idx) => {
+    for (const e of list) {
+      if (e.press !== "조선일보" || seen.has(e.url) || popular.length >= 5) continue;
+      seen.add(e.url);
+      popular.push({ e, label: idx === 0 ? "조회 " + e.rank + "위" : idx <= labels.length - 1 ? labels[idx] + " 인기" : "인기" });
+    }
   });
+  if (!main.length && !popular.length) throw new Error("조선일보를 불러오지 못함");
+
+  const items: FeedItem[] = popular.map(({ e, label }, i) => ({
+    id: "chosun-pop-" + i,
+    source: "chosun",
+    title: e.title,
+    url: e.url,
+    thumb: e.thumb,
+    views: null,
+    comments: null,
+    likes: null,
+    press: "조선일보",
+    publishedAt: null,
+    timeText: e.date ? parseInt(e.date.slice(5, 7), 10) + "." + parseInt(e.date.slice(8, 10), 10) + "." : null,
+    tag: label,
+    score: 1 - i * 0.07,
+  }));
+  const deadline = Date.now() + 5000;
+  await Promise.race([
+    Promise.all(items.map((x) => enrichNate(x, true))),
+    new Promise((resolve) => setTimeout(resolve, Math.max(0, deadline - Date.now()))),
+  ]);
+  items.forEach((x, i) => nateAlias.set(x, popular[i].e.url));
+  const used = new Set(items.map((x) => x.url));
   const rest = main.filter((h) => !used.has(h.url));
   rest.forEach((h, i) => {
     const dm = /\/(\d{4})\/(\d{2})\/(\d{2})\//.exec(h.url);
@@ -421,7 +386,79 @@ async function buildChosun(naver: NaverEntry[] | null, now: number): Promise<{ i
       score: 0.62 * (1 - i / Math.max(rest.length, 1)),
     });
   });
-  return { items, note: pop.length ? "많이 본 조선일보 기사(네이버 랭킹) + 메인 헤드라인" : "메인 헤드라인" };
+  return { items, note: popular.length ? "네이트 랭킹의 조선일보 기사 + 메인 헤드라인" : "메인 헤드라인" };
+}
+
+/* ---------------- 디시인사이드 실시간 베스트 ---------------- */
+
+export function isDcImage(url: string): boolean {
+  try {
+    const u = new URL(url);
+    return u.protocol === "https:" && !u.username && !u.password && !u.port &&
+      /^dccdn\d*\.dcinside\.co\.kr$/i.test(u.hostname) && u.pathname === "/viewimage.php";
+  } catch {
+    return false;
+  }
+}
+
+export function parseDc(html: string): FeedItem[] {
+  const clean = html.replace(/<template\b[\s\S]*?<\/template>/gi, "");
+  const items: FeedItem[] = [];
+  const seen = new Set<string>();
+  for (const m of clean.matchAll(/<tr\b([^>]*)>([\s\S]*?)<\/tr>/gi)) {
+    const attrs = m[1], row = m[2];
+    const cls = /\bclass="([^"]*)"/.exec(attrs)?.[1] ?? "";
+    if (!cls.split(/\s+/).includes("us-post")) continue;
+    const no = /\bdata-no="(\d+)"/.exec(attrs)?.[1];
+    if (!no || seen.has(no)) continue;
+    const num = strip(/<td class="gall_num">([\s\S]*?)<\/td>/.exec(row)?.[1] ?? "");
+    if (!/^\d+$/.test(num)) continue;
+    if (/adult_tit/.test(row)) continue;
+    const tit = /<td class="gall_tit[^"]*">([\s\S]*?)<\/td>/.exec(row)?.[1] ?? "";
+    const a = /<a\b[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/.exec(tit);
+    if (!a) continue;
+    const inner = a[2];
+    const title = strip(inner.replace(/<div class="thumimg">[\s\S]*?<\/div>/gi, ""));
+    if (!title) continue;
+    let image = /<div class="thumimg">\s*<img\b[^>]*?\bsrc="([^"]+)"/i.exec(inner)?.[1] ?? null;
+    if (image) {
+      image = decodeEntities(image);
+      if (image.startsWith("//")) image = "https:" + image;
+      if (image.startsWith("http://")) image = "https://" + image.slice(7);
+    }
+    const reply = /<span class="reply_num">\[?([\d,]+)/.exec(tit)?.[1];
+    const date = /<td class="gall_date"[^>]*\btitle="([^"]+)"/.exec(row)?.[1];
+    seen.add(no);
+    items.push({
+      id: "dc-" + no,
+      source: "dc",
+      title,
+      url: "https://gall.dcinside.com/board/view/?id=dcbest&no=" + no,
+      thumb: image && isDcImage(image) ? "/api/thumb?u=" + encodeURIComponent(image) : null,
+      views: parseCount(strip(/<td class="gall_count">([\s\S]*?)<\/td>/.exec(row)?.[1] ?? "")),
+      likes: parseCount(strip(/<td class="gall_recommend">([\s\S]*?)<\/td>/.exec(row)?.[1] ?? "")),
+      comments: reply ? parseCount(reply) : 0,
+      publishedAt: date ? kstToIso(date) : null,
+      score: 0,
+    });
+  }
+  return items;
+}
+
+async function fetchDc(): Promise<FeedItem[]> {
+  let last: unknown = null;
+  for (let i = 0; i < 2; i++) {
+    try {
+      const html = await fetchText("https://gall.dcinside.com/board/lists/?id=dcbest", 8000, undefined, "https://gall.dcinside.com/");
+      const items = parseDc(html);
+      if (items.length) return items;
+      last = new Error("디시인사이드 목록을 불러오지 못함");
+    } catch (e) {
+      last = e;
+      if (/HTTP (403|429)/.test(String(e))) break;
+    }
+  }
+  throw last;
 }
 
 /* ---------------- 썸네일 (og:image) ---------------- */
@@ -446,6 +483,17 @@ async function ogImage(url: string): Promise<string | null> {
   } catch {
     v = null;
   }
+  // 클리앙 원본 이미지 주소는 차단될 수 있어 본문에서 쓰는 축소 이미지 주소를 사용
+  if (v) {
+    try {
+      const u = new URL(v);
+      if (u.hostname === "edgio.clien.net" && u.pathname.startsWith("/F01/") && !u.search) {
+        v = u.origin + u.pathname + "?scale=width:740";
+      }
+    } catch {
+      v = null;
+    }
+  }
   ogCache.set(url, { v, t: Date.now() });
   if (ogCache.size > 2000) ogCache.clear();
   return v;
@@ -464,31 +512,24 @@ function scoreCommunity(items: FeedItem[], now: number, windowH: number) {
   items.sort((a, b) => b.score - a.score);
 }
 
-function scoreNaver(entries: NaverEntry[], now: number): FeedItem[] {
-  const items: FeedItem[] = entries.map((e, i) => {
-    const publishedAt = e.timeText ? relToIso(e.timeText, now) : null;
-    const rankScore = (6 - e.rank) / 5; // 1위=1.0 ... 5위=0.2
-    const rec = Math.exp(-hoursAgo(publishedAt, now) / 10);
-    return {
-      id: "naver-" + i,
-      source: "naver" as const,
-      title: e.title,
-      url: e.url,
-      thumb: e.thumb,
-      views: null,
-      comments: null,
-      likes: null,
-      press: e.press,
-      publishedAt,
-      timeText: e.timeText,
-      tag: e.press + " " + e.rank + "위",
-      score: 0.7 * rankScore + 0.3 * rec,
-    };
-  });
-  // 같은 사건이 여러 언론사 랭킹에 오르면 제목이 비슷한 기사끼리 묶어 가장 점수 높은 것만 남김
-  const sorted = items.sort((a, b) => b.score - a.score);
+function scoreNate(entries: NateEntry[]): FeedItem[] {
+  const items: FeedItem[] = entries.map((e) => ({
+    id: "nate-" + e.url.split("/").pop(),
+    source: "nate" as const,
+    title: e.title,
+    url: e.url,
+    thumb: e.thumb,
+    views: null,
+    comments: null,
+    likes: null,
+    press: e.press,
+    publishedAt: null,
+    timeText: e.date ? parseInt(e.date.slice(5, 7), 10) + "." + parseInt(e.date.slice(8, 10), 10) + "." : null,
+    tag: "조회 " + e.rank + "위",
+    score: 1 - (e.rank - 1) / Math.max(entries.length, 1),
+  }));
   const kept: { item: FeedItem; grams: Set<string> }[] = [];
-  for (const x of sorted) {
+  for (const x of items) {
     const g = words(x.title);
     if (kept.some((k) => similar(k.grams, g))) continue;
     kept.push({ item: x, grams: g });
@@ -512,23 +553,47 @@ function similar(a: Set<string>, b: Set<string>): boolean {
   return inter >= 3;
 }
 
+const titleKey = (s: string) => s.toLowerCase().replace(/[^0-9a-z가-힣]/g, "");
+
+function duplicateStory(x: FeedItem, y: FeedItem): boolean {
+  if (x.url === y.url || nateAlias.get(x) === y.url || nateAlias.get(y) === x.url) return true;
+  const news = (z: FeedItem) => z.source === "nate" || z.source === "chosun";
+  if (!news(x) || !news(y)) return false;
+  const a = titleKey(x.title), b = titleKey(y.title);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const truncated = (z: FeedItem) => /(?:\.\.\.|…)$/.test(z.title.trim());
+  if (truncated(x) && a.length >= 12 && b.startsWith(a)) return true;
+  if (truncated(y) && b.length >= 12 && a.startsWith(b)) return true;
+  return false;
+}
+
 function mix(sources: Record<SourceId, FeedItem[]>): FeedItem[] {
-  const order: SourceId[] = ["naver", "clien", "ppomppu", "chosun"];
+  const order: SourceId[] = ["nate", "clien", "chosun", "dc"];
   const pools = order.map((s) => ({ s, list: sources[s].slice(0, 25), i: 0 }));
   const out: FeedItem[] = [];
-  const limit = Math.min(60, pools.reduce((a, p) => a + p.list.length, 0));
+  const limit = 64;
   while (out.length < limit) {
-    // 각 소스의 다음 후보 중 점수가 가장 높은 것을 고르되, 최근 4개 중 같은 소스는 2개까지
-    let best: (typeof pools)[number] | null = null;
-    let fallback: (typeof pools)[number] | null = null;
+    // 모든 소스를 골고루 섞음: 같은 소스가 연속으로 나오지 않게 하고,
+    // 방금 시작된 묶음에서 아직 나오지 않은 소스를 점수순으로 선택
+    // 이미 혼합 피드에 들어간 같은 기사는 건너뛰고 다음 기사를 사용 (소스별 탭은 그대로 유지)
     for (const p of pools) {
-      if (p.i >= p.list.length) continue;
+      while (p.i < p.list.length && out.some((x) => duplicateStory(x, p.list[p.i]))) p.i++;
+    }
+    let best: (typeof pools)[number] | null = null;
+    let alt: (typeof pools)[number] | null = null;
+    let fallback: (typeof pools)[number] | null = null;
+    const active = pools.filter((p) => p.i < p.list.length);
+    const windowSize = Math.max(1, Math.min(order.length, active.length));
+    const group = out.slice(out.length - (out.length % windowSize));
+    for (const p of active) {
       if (!fallback || p.list[p.i].score > fallback.list[fallback.i].score) fallback = p;
-      const recentSame = out.slice(-4).filter((x) => x.source === p.s).length;
-      if (recentSame >= 2) continue;
+      if (out.length && out[out.length - 1].source === p.s) continue;
+      if (!alt || p.list[p.i].score > alt.list[alt.i].score) alt = p;
+      if (group.some((x) => x.source === p.s)) continue;
       if (!best || p.list[p.i].score > best.list[best.i].score) best = p;
     }
-    const pick = best ?? fallback;
+    const pick = best ?? alt ?? fallback;
     if (!pick) break;
     out.push(pick.list[pick.i++]);
   }
@@ -559,18 +624,24 @@ export async function getFeed(): Promise<Feed> {
   return inflight;
 }
 
+async function fetchFrom<T>(p: Promise<{ ok: true; v: T } | { ok: false; e: unknown }>): Promise<T> {
+  const r = await p;
+  if (r.ok) return r.v;
+  throw r.e;
+}
+
 async function buildFeed(): Promise<Feed> {
   const now = Date.now();
-  const [nv, cl, pp] = await Promise.allSettled([fetchNaverRanking(), fetchClien(now), fetchPpomppu()]);
-  const naverEntries = nv.status === "fulfilled" ? nv.value : null;
-  const ch = (await Promise.allSettled([buildChosun(naverEntries, now)]))[0];
+  const nateP = fetchNateRanking().then((v) => ({ ok: true as const, v }), (e) => ({ ok: false as const, e }));
+  const chP = buildChosun(nateP.then((r) => r.ok ? r.v : null));
+  const [nv, cl, ch, dc] = await Promise.allSettled([fetchFrom(nateP), fetchClien(now), chP, fetchDc()]);
 
   const status: SourceStatus[] = [];
-  const sources: Record<SourceId, FeedItem[]> = { naver: [], clien: [], ppomppu: [], chosun: [] };
+  const sources: Record<SourceId, FeedItem[]> = { nate: [], clien: [], chosun: [], dc: [] };
   const err = (r: PromiseSettledResult<unknown>) => (r.status === "rejected" ? String((r.reason as Error)?.message ?? r.reason) : undefined);
 
-  if (nv.status === "fulfilled") sources.naver = scoreNaver(nv.value, now);
-  status.push({ id: "naver", name: SOURCE_NAMES.naver, ok: nv.status === "fulfilled", count: sources.naver.length, note: "랭킹뉴스 · 많이 본 뉴스", error: err(nv) });
+  if (nv.status === "fulfilled") sources.nate = scoreNate(nv.value);
+  status.push({ id: "nate", name: SOURCE_NAMES.nate, ok: nv.status === "fulfilled", count: sources.nate.length, note: "랭킹뉴스 · 조회순", error: err(nv) });
 
   if (cl.status === "fulfilled") {
     sources.clien = cl.value;
@@ -578,14 +649,14 @@ async function buildFeed(): Promise<Feed> {
   }
   status.push({ id: "clien", name: SOURCE_NAMES.clien, ok: cl.status === "fulfilled", count: sources.clien.length, note: "최근 12시간 글 · 조회/공감/댓글", error: err(cl) });
 
-  if (pp.status === "fulfilled") {
-    sources.ppomppu = pp.value.items;
-    scoreCommunity(sources.ppomppu, now, 4);
-  }
-  status.push({ id: "ppomppu", name: SOURCE_NAMES.ppomppu, ok: pp.status === "fulfilled", count: sources.ppomppu.length, note: pp.status === "fulfilled" ? pp.value.note : undefined, error: err(pp) });
-
   if (ch.status === "fulfilled") sources.chosun = ch.value.items;
   status.push({ id: "chosun", name: SOURCE_NAMES.chosun, ok: ch.status === "fulfilled", count: sources.chosun.length, note: ch.status === "fulfilled" ? ch.value.note : undefined, error: err(ch) });
+
+  if (dc.status === "fulfilled") {
+    sources.dc = dc.value;
+    scoreCommunity(sources.dc, now, 6);
+  }
+  status.push({ id: "dc", name: SOURCE_NAMES.dc, ok: dc.status === "fulfilled", count: sources.dc.length, note: "실시간 베스트 · 조회/추천/댓글", error: err(dc) });
 
   // 소스별 점수를 0..1로 다시 정규화해 한 소스가 혼합 피드를 독점하지 않게 함
   for (const s of Object.keys(sources) as SourceId[]) {
@@ -596,17 +667,25 @@ async function buildFeed(): Promise<Feed> {
     for (const x of list) x.score = hi > lo ? Math.max(0, Math.min(1, (x.score - lo) / (hi - lo))) : 1;
   }
 
-  const mixed = mix(sources);
+  let mixed = mix(sources);
 
   // 썸네일: 커뮤니티 글은 og:image (상위 항목만, 시간 제한)
   const need = new Set<FeedItem>();
-  for (const x of mixed.slice(0, 40)) if (!x.thumb) need.add(x);
-  for (const s of ["clien", "ppomppu"] as SourceId[]) for (const x of sources[s].slice(0, 15)) if (!x.thumb) need.add(x);
+  for (const x of mixed.slice(0, 64)) if (x.source !== "dc" && (!x.thumb || (x.source === "nate" && !x.publishedAt))) need.add(x);
+  for (const x of sources.clien.slice(0, 20)) if (!x.thumb) need.add(x);
+  for (const x of sources.nate.slice(0, 30)) if (!x.publishedAt) need.add(x);
   const deadline = Date.now() + 7000;
-  await mapLimit([...need], 10, async (x) => {
-    if (Date.now() > deadline) return;
-    x.thumb = await ogImage(x.url);
-  });
+  await Promise.race([
+    mapLimit([...need], 10, async (x) => {
+      if (Date.now() > deadline) return;
+      if (x.source === "nate") await enrichNate(x);
+      else x.thumb = await ogImage(x.url);
+    }),
+    new Promise((resolve) => setTimeout(resolve, 7500)),
+  ]);
+
+  // 전체 제목을 가져온 뒤 중복 확인 및 혼합을 다시 적용
+  mixed = mix(sources);
 
   return { updatedAt: new Date().toISOString(), mixed, sources, status };
 }

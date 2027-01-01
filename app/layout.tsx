@@ -3,7 +3,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "ice2322 시작 페이지",
-  description: "네이버 뉴스 · 클리앙 모두의공원 · 뽐뿌 뽐뿌게시판 · 조선일보 실시간 인기 모아보기",
+  description: "실시간 인기 뉴스와 커뮤니티 글 모아보기",
   icons: { icon: "/icon.svg" },
 };
 
